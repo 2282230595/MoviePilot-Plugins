@@ -65,7 +65,7 @@ class ShortPlayLink(_PluginBase):
     plugin_name = "短剧硬链接入库"
     plugin_desc = "监控目录，按目录结构重命名并硬链接入库，跳过 TMDB 识别、NFO 与封面生成。"
     plugin_icon = "shortplaylink.png"
-    plugin_version = "1.3.0"
+    plugin_version = "1.3.1"
     plugin_label = "整理"
     plugin_author = "local"
     author_url = ""
@@ -523,17 +523,24 @@ class ShortPlayLink(_PluginBase):
         source = Path(__file__).resolve().parent / icon_name
         if not source.is_file():
             return
-        try:
-            root_path = Path(str(getattr(settings, "ROOT_PATH", "/app") or "/app"))
-            target_dir = root_path / "public" / "plugin_icon"
-            target = target_dir / icon_name
-            if target.is_file() and target.stat().st_size == source.stat().st_size:
+        # 前端静态资源根目录在不同镜像中位置不同，按真实存在的位置依次探测
+        candidates = [Path("/public/plugin_icon")]
+        root_path = str(getattr(settings, "ROOT_PATH", "") or "")
+        if root_path:
+            candidates.append(Path(root_path) / "public" / "plugin_icon")
+        for target_dir in candidates:
+            try:
+                if target_dir.parent.is_dir() is False:
+                    continue
+                target = target_dir / icon_name
+                if target.is_file() and target.stat().st_size == source.stat().st_size:
+                    return
+                target_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+                logger.info(f"插件图标已同步到前端目录：{target}")
                 return
-            target_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
-            logger.info(f"插件图标已同步到前端目录：{target}")
-        except Exception as err:  # noqa: BLE001 - 图标同步失败不应影响插件运行
-            logger.debug(f"同步插件图标失败：{err}")
+            except Exception as err:  # noqa: BLE001 - 单个候选失败时继续尝试下一个
+                logger.debug(f"同步插件图标到 {target_dir} 失败：{err}")
 
     def _attachment_spec(self) -> Tuple[set, set, List[str]]:
         """
