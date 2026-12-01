@@ -65,10 +65,10 @@ class ShortPlayLink(_PluginBase):
     plugin_name = "短剧硬链接入库"
     plugin_desc = "监控目录，按目录结构重命名并硬链接入库，跳过 TMDB 识别、NFO 与封面生成。"
     plugin_icon = "shortplaylink.png"
-    plugin_version = "1.3.1"
+    plugin_version = "1.3.2"
     plugin_label = "整理"
-    plugin_author = "local"
-    author_url = ""
+    plugin_author = "2282230595"
+    author_url = "https://github.com/2282230595"
     plugin_config_prefix = "shortplaylink_"
     plugin_order = 27
     auth_level = 1
