@@ -65,7 +65,7 @@ class ShortPlayLink(_PluginBase):
     plugin_name = "短剧硬链接入库"
     plugin_desc = "监控目录，按目录结构重命名并硬链接入库，跳过 TMDB 识别、NFO 与封面生成。"
     plugin_icon = "shortplaylink.png"
-    plugin_version = "1.4.1"
+    plugin_version = "1.4.2"
     plugin_label = "整理"
     plugin_author = "2282230595"
     author_url = "https://github.com/2282230595"
@@ -90,6 +90,7 @@ class ShortPlayLink(_PluginBase):
         self._pending: Dict[str, Dict[str, Any]] = {}
         self._pending_lock = Lock()
         self._transfer_lock = Lock()
+        self._sync_cfg_lock = Lock()
 
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
         """
@@ -149,19 +150,54 @@ class ShortPlayLink(_PluginBase):
             except Exception as err:  # noqa: BLE001 - 监控启动失败需要完整原因
                 logger.error(f"{source_dir} 启动目录监控失败：{err}")
 
-        if conf.get("onlyonce"):
-            if self._dirconf:
-                accepted = scheduler.add_plugin_once_job(
-                    self.__class__.__name__,
-                    "sync",
-                    self.sync_all,
-                    "短剧硬链接全量同步",
-                    delay_seconds=3,
-                )
-                if accepted:
-                    logger.info("短剧硬链接入库：已排入一次全量同步任务")
-                else:
-                    logger.warning("短剧硬链接入库：宿主调度器未接受全量同步任务")
+        if not self._sync_cfg_lock.acquire(blocking=False):
+            logger.debug("短剧硬链接入库：已有同步任务在排队，忽略本次“立即运行一次”")
+        else:
+            self._reset_onlyonce()
+            self._schedule_sync_once()
+
+    def _reset_onlyonce(self) -> None:
+        """把“立即运行一次”开关复位，避免下次保存配置或插件重载时重复触发全量同步。
+
+        只写入业务参数，不会触发插件重新初始化，因此本方法可以安全地在调度排队之后调用。
+        """
+        try:
+            current = self.get_config() or {}
+            if not isinstance(current, dict) or not current.get("onlyonce"):
+                return
+            current["onlyonce"] = False
+            self.update_config(current)
+            logger.info("短剧硬链接入库：“立即运行一次”已自动复位")
+        except Exception as err:  # noqa: BLE001 - 复位失败不应阻断本次同步
+            logger.warning(f"复位“立即运行一次”开关失败：{err}")
+
+    def _schedule_sync_once(self) -> None:
+        """把一次全量同步排入宿主调度器。"""
+        if not self._dirconf:
+            logger.warning("短剧硬链接入库：未配置监控目录，跳过一次全量同步")
+            self._release_sync_lock()
+            return
+        accepted = scheduler.add_plugin_once_job(
+            self.__class__.__name__,
+            "sync",
+            self.sync_all,
+            "短剧硬链接全量同步",
+            delay_seconds=3,
+        )
+        if accepted:
+            logger.info("短剧硬链接入库：已排入一次全量同步任务")
+        else:
+            logger.warning("短剧硬链接入库：宿主调度器未接受全量同步任务")
+            self._release_sync_lock()
+
+    def _release_sync_lock(self) -> None:
+        """释放“全量同步排队”互斥锁，允许后续再次触发。"""
+        try:
+            if self._sync_cfg_lock.locked():
+                self._sync_cfg_lock.release()
+        except RuntimeError:
+            pass
+
 
     def get_state(self) -> bool:
         """获取插件启用状态。"""
@@ -367,7 +403,7 @@ class ShortPlayLink(_PluginBase):
                                         "props": {
                                             "type": "warning",
                                             "variant": "tonal",
-                                            "text": "是否重命名：smart/true 用目录名建子目录并规范化为 SxxExx.mp4，true 额外套用自定义识别词；false 保留源目录名。本插件不生成 NFO 与封面。勾选“立即运行一次”会在保存配置后触发一次全量同步，跑完请自行取消勾选。",
+                                            "text": "是否重命名：smart/true 用目录名建子目录并规范化为 SxxExx.mp4，true 额外套用自定义识别词；false 保留源目录名。本插件不生成 NFO 与封面。勾选“立即运行一次”会在排队成功后退回关闭状态，无需手动取消。",
                                         },
                                     }
                                 ],
@@ -427,6 +463,7 @@ class ShortPlayLink(_PluginBase):
             for file_path in SystemUtils.list_files(Path(source_dir), settings.RMT_MEDIAEXT):
                 self.handle_file(source_dir=source_dir, event_path=str(file_path))
         logger.info("全量同步短剧硬链接目录完成！")
+        self._release_sync_lock()
         if self._notify:
             self.flush_messages()
 
