@@ -34,10 +34,7 @@ class NotifyHDImage(_PluginBase):
     """通知高清封面插件。"""
 
     plugin_name = "通知高清封面"
-    plugin_desc = (
-        "在通知发送阶段把 TMDB 封面从 w500 升级为高清尺寸，"
-        "只影响本次实际发送，不改动已持久化的通知内容，因此不会触发严格派发的重复试错。"
-    )
+    plugin_desc = "发送通知前把 TMDB 封面从 w500 升级为高清尺寸，提升推送渠道的封面清晰度。"
     plugin_icon = "notifyhdimage.png"
     plugin_version = "1.0.0"
     plugin_label = "消息通知"
@@ -209,8 +206,7 @@ class NotifyHDImage(_PluginBase):
                                             "type": "info",
                                             "variant": "tonal",
                                             "text": (
-                                                "本插件只在通知实际发送阶段改写封面地址，不会修改已入库的通知内容，"
-                                                "因此严格派发的下载通知不会因“内容已变化”被判为投递失败。"
+                                                "本插件在发送前把 TMDB 封面地址的 w500 替换为所选尺寸，其它来源的图片保持原样。"
                                                 "请勿与原「通知高清图片」插件同时启用，两者会重复改写。"
                                             ),
                                         },
@@ -257,32 +253,32 @@ class NotifyHDImage(_PluginBase):
 
     def get_module(self) -> Dict[str, Any]:
         """声明通知发送阶段的改写入口。"""
-        return {"notifaction": self.notifaction}
+        return {"post_message": self.post_message}
 
-    def notifaction(self, message: Any = None, **kwargs: Any) -> Any:
-        """在通知发送阶段替换封面地址并交还渲染后的消息。
+    def post_message(self, message: Any = None, **kwargs: Any) -> None:
+        """在通知发送阶段把封面地址替换为高清尺寸。
 
         :param message: 宿主传入的待发送通知消息
         :param kwargs: 宿主附加的渲染参数，本插件不使用
-        :return: 渲染后的消息；未启用或不适用时原样返回
+        :return: 固定返回 None，交由宿主渠道模块继续投递
         """
         if not self._enabled or message is None:
             logger.info(f"{self.plugin_name} 服务未启用")
-            return message
+            return None
         if not self._matches_mtype(message):
             logger.info(f"{self.plugin_name}: 消息类型 {getattr(message.mtype, 'value', message.mtype)} 不在生效范围，跳过封面升级")
-            return message
+            return None
         image = getattr(message, "image", None)
         upgraded = self._upgrade_url(image)
         if not upgraded:
             logger.info(f"{self.plugin_name}: 封面无需升级（{image or '无封面'}）")
-            return message
+            return None
         setattr(message, "image", upgraded)
         self._upgraded += 1
         logger.info(f"{self.plugin_name}: 封面已升级为高清 -> {upgraded}")
         if self._notify:
             self._send_debug_notice(upgraded)
-        return message
+        return None
 
     def _ensure_icon(self) -> None:
         """把插件图标同步到前端静态图标目录，保证容器重建后界面图标仍然可用。"""
