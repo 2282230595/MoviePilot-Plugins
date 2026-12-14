@@ -139,7 +139,7 @@ class ShortPlayLink(_PluginBase):
     plugin_name = "短剧硬链接入库"
     plugin_desc = "监控目录，按目录结构重命名并硬链接入库，跳过 TMDB 识别、NFO 与封面生成。"
     plugin_icon = "shortplaylink.png"
-    plugin_version = "1.5.1"
+    plugin_version = "1.5.2"
     plugin_label = "整理"
     plugin_author = "2282230595"
     author_url = "https://github.com/2282230595"
@@ -235,11 +235,16 @@ class ShortPlayLink(_PluginBase):
         if self._enabled:
             self._remember_dirs()
 
+        # 只有勾选了“立即运行一次”才排全量同步；已入库文件由目录监控实时处理。
+        onlyonce = bool(conf.get("onlyonce"))
+        if not onlyonce:
+            logger.debug("短剧硬链接入库：未勾选“立即运行一次”，不排全量同步")
+            return
         if not self._sync_cfg_lock.acquire(blocking=False):
             logger.debug("短剧硬链接入库：已有同步任务在排队，忽略本次“立即运行一次”")
-        else:
-            self._reset_onlyonce()
-            self._schedule_sync_once()
+            return
+        self._reset_onlyonce()
+        self._schedule_sync_once()
 
     @staticmethod
     def _normalize_monitor_mode(mode: Any) -> str:
@@ -448,12 +453,13 @@ class ShortPlayLink(_PluginBase):
     def _reset_onlyonce(self) -> None:
         """把“立即运行一次”开关复位，避免下次保存配置或插件重载时重复触发全量同步。
 
+        只在勾选了“立即运行一次”并排入同步任务后调用。
         只写入业务参数，不会触发插件重新初始化，因此本方法可以安全地在调度排队之后调用。
         """
         try:
             current = self.get_config() or {}
-            if not isinstance(current, dict) or not current.get("onlyonce"):
-                logger.info("短剧硬链接入库：已读取配置，但“立即运行一次”已是关闭状态，无需复位")
+            if not isinstance(current, dict):
+                logger.warning("短剧硬链接入库：读取到的配置不是字典，无法复位“立即运行一次”")
                 return
             current["onlyonce"] = False
             result = self.update_config(current)
