@@ -139,7 +139,7 @@ class ShortPlayLink(_PluginBase):
     plugin_name = "短剧硬链接入库"
     plugin_desc = "监控目录，按目录结构重命名并硬链接入库，跳过 TMDB 识别、NFO 与封面生成。"
     plugin_icon = "shortplaylink.png"
-    plugin_version = "1.5.0"
+    plugin_version = "1.5.1"
     plugin_label = "整理"
     plugin_author = "2282230595"
     author_url = "https://github.com/2282230595"
@@ -949,29 +949,11 @@ class ShortPlayLink(_PluginBase):
             }
         ], default_model
 
+    # 不提供详情页：函数体保持占位，框架判定 has_page=False，点击插件卡片直接进入配置页。
+    # 监控目录、重命名方式等状态已展示在配置表单的表格中，无需单独的详情页。
     def get_page(self) -> Optional[List[dict]]:
-        """返回插件详情页，展示当前监控与入库结果。"""
-        if not self._enabled:
-            return None
-        confs = [
-            {
-                "component": "VAlert",
-                "props": {
-                    "type": "info",
-                    "variant": "tonal",
-                    "text": f"{source_dir} → {dest_dir}（改名：{self._renameconf.get(source_dir, 'smart')}）",
-                },
-            }
-            for source_dir, dest_dir in self._dirconf.items()
-        ]
-        if not confs:
-            confs = [
-                {
-                    "component": "VAlert",
-                    "props": {"type": "warning", "text": "尚未配置有效的监控目录"},
-                }
-            ]
-        return confs
+        """不提供详情页，使框架判定 has_page=False，点击插件卡片直接进入配置页。"""
+        pass
 
     def stop_service(self) -> None:
         """停止目录监控并清理一次性任务。"""
