@@ -30,10 +30,84 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "exclude_keywords": "",
     "attachments": False,
     "attachment_rules": "poster.jpg,fanart*.jpg,nfo,srt,ass,ssa",
+    "last_dirs": [],
 }
 
 # 默认同步的附属文件规则：带点号的按完整文件名匹配，其余按扩展名匹配
 DEFAULT_ATTACHMENT_RULES = "poster.jpg,fanart*.jpg,nfo,srt,ass,ssa"
+
+# 监控方式选项：auto 表示按目录类型自动选择，实际生效值在运行时判定
+MONITOR_MODE_OPTS: List[Dict[str, str]] = [
+    {"title": "自动（本地磁盘用事件，网络挂载用轮询）", "value": "auto"},
+    {"title": "事件监听（fast，本地磁盘最快）", "value": "fast"},
+    {"title": "轮询（compatibility，适合 SMB/NFS 挂载）", "value": "compatibility"},
+]
+MONITOR_MODE_VALUES = tuple(opt["value"] for opt in MONITOR_MODE_OPTS)
+# 表格展示用的短标签
+MONITOR_MODE_LABELS: Dict[str, str] = {"auto": "自动", "fast": "事件监听", "compatibility": "轮询"}
+
+# 重命名方式选项，保留旧值 smart / true / false 便于兼容
+RENAME_MODE_OPTS: List[Dict[str, str]] = [
+    {"title": "规范化文件名并套用识别词（默认）", "value": "smart"},
+    {"title": "只规范化文件名，不改剧名", "value": "plain"},
+    {"title": "不改名，保留源目录名与文件名", "value": "keep"},
+]
+RENAME_MODE_VALUES = tuple(opt["value"] for opt in RENAME_MODE_OPTS)
+RENAME_MODE_LABELS: Dict[str, str] = {
+    "smart": "规范化 + 识别词",
+    "plain": "只规范化",
+    "keep": "不改名",
+}
+
+# 入库消息延迟预设（秒）
+INTERVAL_OPTS: List[Dict[str, Any]] = [
+    {"title": "5 秒", "value": 5},
+    {"title": "10 秒（默认）", "value": 10},
+    {"title": "30 秒", "value": 30},
+    {"title": "60 秒", "value": 60},
+    {"title": "自定义", "value": "custom"},
+]
+
+# 附属文件预设，勾选后按顺序拼接成逗号分隔的规则文本
+ATTACHMENT_PRESET_MAP: Dict[str, str] = {
+    "poster": "poster.jpg",
+    "fanart": "fanart*.jpg",
+    "nfo": "nfo",
+    "subtitle": "srt,ass,ssa",
+    "thumb": "thumb*.jpg",
+}
+ATTACHMENT_PRESETS: List[Dict[str, str]] = [
+    {"title": "海报 poster.jpg", "value": "poster"},
+    {"title": "背景图 fanart*.jpg", "value": "fanart"},
+    {"title": "元数据 nfo", "value": "nfo"},
+    {"title": "字幕 srt/ass/ssa", "value": "subtitle"},
+    {"title": "缩略图 thumb*.jpg", "value": "thumb"},
+]
+
+# 非媒体文件扩展名，仅用于从附属文件规则里识别出“扩展名型”条目
+COMMON_ATTACHMENT_EXTS = ("nfo", "srt", "ass", "ssa", "sub", "vtt", "sup", "idx", "jpg", "png")
+
+
+def _split_multi(value: Any) -> List[str]:
+    """
+    把多行文本、逗号分隔文本或列表统一拆成去空白、去重的条目列表。
+
+    :param value: 待解析的原始值
+    :return: 条目列表
+    """
+    if value is None:
+        return []
+    raw_items: List[str] = []
+    if isinstance(value, (list, tuple)):
+        raw_items = [str(item) for item in value]
+    else:
+        raw_items = re.split(r"[,;\n\r]+", str(value))
+    result: List[str] = []
+    for item in raw_items:
+        item = item.strip()
+        if item and item not in result:
+            result.append(item)
+    return result
 
 
 class ShortPlayLinkHandler(FileSystemEventHandler):
@@ -65,7 +139,7 @@ class ShortPlayLink(_PluginBase):
     plugin_name = "短剧硬链接入库"
     plugin_desc = "监控目录，按目录结构重命名并硬链接入库，跳过 TMDB 识别、NFO 与封面生成。"
     plugin_icon = "shortplaylink.png"
-    plugin_version = "1.4.2"
+    plugin_version = "1.5.0"
     plugin_label = "整理"
     plugin_author = "2282230595"
     author_url = "https://github.com/2282230595"
@@ -84,6 +158,7 @@ class ShortPlayLink(_PluginBase):
         self._monitor_confs = ""
         self._attachments = False
         self._attachment_rules = DEFAULT_ATTACHMENT_RULES
+        self._last_dirs: List[str] = []
         self._dirconf: Dict[str, str] = {}
         self._renameconf: Dict[str, str] = {}
         self._observers: List[Any] = []
@@ -108,7 +183,7 @@ class ShortPlayLink(_PluginBase):
         self._notify = bool(conf.get("notify"))
         self._interval = int(conf.get("interval") or 10)
         self._transfer_type = str(conf.get("transfer_type") or "link")
-        self._exclude_keywords = str(conf.get("exclude_keywords") or "")
+        self._exclude_keywords = "\n".join(_split_multi(conf.get("exclude_keywords")))
         self._monitor_confs = str(conf.get("monitor_confs") or "")
         self._attachments = bool(conf.get("attachments"))
         self._attachment_rules = str(conf.get("attachment_rules") or DEFAULT_ATTACHMENT_RULES)
@@ -122,6 +197,8 @@ class ShortPlayLink(_PluginBase):
                 logger.error(f"监控目录配置格式错误（应为 监控方式#监控目录#目的目录#是否重命名）：{line}")
                 continue
             mode, source_dir, dest_dir, rename_conf = parts[0], parts[1], parts[2], parts[3]
+            mode = self._normalize_monitor_mode(mode)
+            rename_conf = self._normalize_rename_mode(rename_conf)
             source_path = Path(source_dir)
             if not source_path.is_dir():
                 logger.error(f"监控目录不存在，已跳过：{source_dir}")
@@ -140,21 +217,233 @@ class ShortPlayLink(_PluginBase):
 
             if not self._enabled:
                 continue
+            effective_mode = self._resolve_monitor_mode(mode, source_dir)
             try:
-                observer = PollingObserver(timeout=10) if mode == "compatibility" else Observer(timeout=10)
+                observer = (
+                    PollingObserver(timeout=10)
+                    if effective_mode == "compatibility"
+                    else Observer(timeout=10)
+                )
                 observer.schedule(ShortPlayLinkHandler(source_dir, self), path=source_dir, recursive=True)
                 observer.daemon = True
                 observer.start()
                 self._observers.append(observer)
-                logger.info(f"{source_dir} 的目录监控服务启动")
+                logger.info(f"{source_dir} 的目录监控服务启动（监控方式：{effective_mode}）")
             except Exception as err:  # noqa: BLE001 - 监控启动失败需要完整原因
                 logger.error(f"{source_dir} 启动目录监控失败：{err}")
+
+        if self._enabled:
+            self._remember_dirs()
 
         if not self._sync_cfg_lock.acquire(blocking=False):
             logger.debug("短剧硬链接入库：已有同步任务在排队，忽略本次“立即运行一次”")
         else:
             self._reset_onlyonce()
             self._schedule_sync_once()
+
+    @staticmethod
+    def _normalize_monitor_mode(mode: Any) -> str:
+        """
+        把监控方式归一化为 auto / fast / compatibility，无法识别时回落到 auto。
+
+        :param mode: 原始监控方式值
+        :return: 归一化后的监控方式
+        """
+        text = str(mode or "").strip().lower()
+        if text in ("fast", "event", "events", "observer"):
+            return "fast"
+        if text in ("compatibility", "compat", "poll", "polling", "pollingobserver"):
+            return "compatibility"
+        return "auto"
+
+    @staticmethod
+    def _normalize_rename_mode(mode: Any) -> str:
+        """
+        把重命名方式归一化为 smart / plain / keep，并兼容旧值 true / false。
+
+        :param mode: 原始重命名方式值
+        :return: 归一化后的重命名方式
+        """
+        text = str(mode or "").strip().lower()
+        if text in ("smart", "true", "yes", "1", "on"):
+            return "smart"
+        if text in ("plain", "normalize", "norm"):
+            return "plain"
+        if text in ("keep", "false", "no", "0", "off", "none", "raw"):
+            return "keep"
+        return "smart"
+
+    @staticmethod
+    def _resolve_monitor_mode(mode: str, source_dir: str) -> str:
+        """
+        解析实际生效的监控方式：auto 时按目录所在文件系统判断是否需要轮询。
+
+        :param mode: 归一化后的监控方式
+        :param source_dir: 监控目录
+        :return: 实际使用的 fast 或 compatibility
+        """
+        if mode in ("fast", "compatibility"):
+            return mode
+        network_fs = {
+            "smb2", "smb3", "smbfs", "cifs", "nfs", "nfs4", "afs", "webdav",
+            "fuse.sshfs", "fuse.rclone", "fuse.smbnetfs", "9p",
+        }
+        try:
+            for line in Path("/proc/mounts").read_text(encoding="utf-8", errors="ignore").splitlines():
+                fields = line.split()
+                if len(fields) < 3:
+                    continue
+                mount_point, fstype = fields[1], fields[2].lower()
+                if fstype in network_fs and (source_dir == mount_point or source_dir.startswith(f"{mount_point.rstrip('/')}/")):
+                    return "compatibility"
+        except OSError as err:
+            logger.debug(f"读取挂载信息失败，监控方式回落到事件监听：{err}")
+        return "fast"
+
+    def _remember_dirs(self) -> None:
+        """把当前监控目录与目的目录并入历史候选，供下次填写时直接选择。
+
+        只更新内存中的候选列表，不写回配置，避免初始化阶段触发插件重载。
+        这些目录会在下次保存配置时由 `_merge_form_config` 一并持久化。
+        """
+        current: List[str] = []
+        for source_dir, dest_dir in list(self._dirconf.items()):
+            current.extend([source_dir, dest_dir])
+        if not current:
+            return
+        try:
+            stored = self.get_config() or {}
+            last_dirs = _split_multi(stored.get("last_dirs")) if isinstance(stored, dict) else []
+        except Exception as err:  # noqa: BLE001 - 读取历史候选失败不影响监控
+            logger.debug(f"读取目录历史候选失败：{err}")
+            last_dirs = []
+        self._last_dirs = _split_multi(current + last_dirs)[:30]
+
+    @staticmethod
+    def _attachment_preset_values(rules: str) -> List[str]:
+        """
+        把附属文件规则文本反解为预设选项列表，便于在界面上回显勾选状态。
+
+        :param rules: 逗号分隔的规则文本
+        :return: 命中的预设项与无法归类的自定义条目
+        """
+        items = _split_multi(rules)
+        selected: List[str] = []
+        for key, value in ATTACHMENT_PRESET_MAP.items():
+            parts = _split_multi(value)
+            if parts and all(part.lower() in [item.lower() for item in items] for part in parts):
+                selected.append(key)
+        for item in items:
+            lower = item.lower()
+            if any(lower == part.lower() for value in ATTACHMENT_PRESET_MAP.values() for part in _split_multi(value)):
+                continue
+            selected.append(item)
+        return selected
+
+    @staticmethod
+    def _attachment_rules_from_selection(selected: Any, custom: str = "") -> str:
+        """
+        把预设勾选与自定义文本合并成插件的附属文件规则文本。
+
+        :param selected: 预设键或未归类的自定义条目
+        :param custom: 额外填写的自定义规则
+        :return: 逗号分隔的规则文本
+        """
+        parts: List[str] = []
+        for key in _split_multi(selected):
+            mapped = ATTACHMENT_PRESET_MAP.get(key, key)
+            for item in _split_multi(mapped):
+                if item not in parts:
+                    parts.append(item)
+        for item in _split_multi(custom):
+            if item not in parts:
+                parts.append(item)
+        return ",".join(parts)
+
+    def update_config(self, config: Dict[str, Any], plugin_id: Optional[str] = None) -> Optional[bool]:
+        """
+        保存配置前把界面上的选项合并回原来的文本格式，保证旧配置结构不变。
+
+        :param config: 前端提交或插件内部生成的配置字典
+        :param plugin_id: 插件标识，省略时使用当前插件类名
+        :return: 宿主保存结果
+        """
+        merged = self._merge_form_config(config)
+        return super().update_config(merged, plugin_id)
+
+    def _merge_form_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        把下拉、预设与多选控件的值合并成插件的业务配置。
+
+        :param config: 前端提交的配置字典
+        :return: 只含业务字段的新配置字典
+        """
+        data = dict(config or {})
+        stored: Dict[str, Any] = {}
+        try:
+            raw = self.get_config()
+            if isinstance(raw, dict):
+                stored = raw
+        except Exception as err:  # noqa: BLE001 - 读取旧配置失败时按新配置处理
+            logger.debug(f"读取旧配置失败：{err}")
+
+        merged: Dict[str, Any] = dict(stored)
+
+        # 监控目录：界面填入的新目录追加到列表末尾
+        monitor_confs = str(data.get("monitor_confs") if data.get("monitor_confs") is not None
+                            else stored.get("monitor_confs") or "")
+        source_dir = str(data.get("source_dir") or "").strip()
+        dest_dir = str(data.get("dest_dir") or "").strip()
+        if source_dir and dest_dir:
+            mode = self._normalize_monitor_mode(data.get("monitor_mode"))
+            rename_mode = self._normalize_rename_mode(data.get("rename_mode"))
+            new_line = f"{mode}#{source_dir}#{dest_dir}#{rename_mode}"
+            exists = any(
+                line.strip() == new_line or (source_dir in line and dest_dir in line)
+                for line in monitor_confs.splitlines()
+            )
+            if not exists:
+                monitor_confs = f"{monitor_confs.rstrip()}\n{new_line}".strip()
+                logger.info(f"短剧硬链接入库：已追加监控目录 {source_dir} → {dest_dir}")
+        merged["monitor_confs"] = monitor_confs
+
+        # 附属文件规则：预设多选 + 自定义条目合并回逗号分隔文本
+        if "attachment_presets" in data or "attachment_extra" in data:
+            presets = data.get("attachment_presets")
+            if presets is None and stored.get("attachment_rules"):
+                presets = self._attachment_preset_values(str(stored.get("attachment_rules") or ""))
+            merged["attachment_rules"] = self._attachment_rules_from_selection(
+                presets or [], data.get("attachment_extra") or ""
+            )
+
+        # 排除关键词：标签列表与多行文本两种形式都接受
+        if "exclude_keywords" in data:
+            merged["exclude_keywords"] = "\n".join(_split_multi(data.get("exclude_keywords")))
+
+        for key in ("enabled", "onlyonce", "notify", "transfer_type"):
+            if key in data:
+                merged[key] = data[key]
+        if data.get("interval") is not None:
+            try:
+                merged["interval"] = int(data.get("interval"))
+            except (TypeError, ValueError):
+                merged["interval"] = DEFAULT_CONFIG["interval"]
+        if "attachments" in data:
+            merged["attachments"] = bool(data.get("attachments"))
+
+        # 界面临时字段与历史候选不写入业务配置主体结构之外的键
+        for key in ("monitor_mode", "source_dir", "dest_dir", "rename_mode",
+                    "attachment_presets", "attachment_extra"):
+            merged.pop(key, None)
+
+        # 目录历史候选：保留已有记录，并追加本次新增的目录
+        last_dirs = _split_multi(merged.get("last_dirs"))
+        for item in (source_dir, dest_dir):
+            if item and item not in last_dirs:
+                last_dirs.insert(0, item)
+        merged["last_dirs"] = last_dirs[:30]
+        self._last_dirs = merged["last_dirs"]
+        return merged
 
     def _reset_onlyonce(self) -> None:
         """把“立即运行一次”开关复位，避免下次保存配置或插件重载时重复触发全量同步。
@@ -164,10 +453,16 @@ class ShortPlayLink(_PluginBase):
         try:
             current = self.get_config() or {}
             if not isinstance(current, dict) or not current.get("onlyonce"):
+                logger.info("短剧硬链接入库：已读取配置，但“立即运行一次”已是关闭状态，无需复位")
                 return
             current["onlyonce"] = False
-            self.update_config(current)
-            logger.info("短剧硬链接入库：“立即运行一次”已自动复位")
+            result = self.update_config(current)
+            if result is None:
+                logger.info("短剧硬链接入库：“立即运行一次”复位写入返回 None（可能已被复位或写入被跳过）")
+            elif not result:
+                logger.warning("短剧硬链接入库：“立即运行一次”复位写入返回失败")
+            else:
+                logger.info("短剧硬链接入库：“立即运行一次”已自动复位")
         except Exception as err:  # noqa: BLE001 - 复位失败不应阻断本次同步
             logger.warning(f"复位“立即运行一次”开关失败：{err}")
 
@@ -213,7 +508,93 @@ class ShortPlayLink(_PluginBase):
         return []
 
     def get_form(self) -> Tuple[Optional[List[dict]], Dict[str, Any]]:
-        """返回插件配置表单与默认配置。"""
+        """返回插件配置表单与默认配置，尽量用下拉、预设与多选代替手填。"""
+        current: Dict[str, Any] = {}
+        try:
+            stored = self.get_config()
+            if isinstance(stored, dict):
+                current = stored
+        except Exception as err:  # noqa: BLE001 - 读取已保存配置失败时回落到默认值
+            logger.debug(f"读取已保存配置失败：{err}")
+
+        exclude_value = "\n".join(_split_multi(current.get("exclude_keywords")))
+        attachment_current = str(current.get("attachment_rules") or "")
+        try:
+            interval_current = int(current.get("interval") or DEFAULT_CONFIG["interval"])
+        except (TypeError, ValueError):
+            interval_current = DEFAULT_CONFIG["interval"]
+        interval_options: List[Dict[str, Any]] = [dict(opt) for opt in INTERVAL_OPTS]
+        if interval_current not in [opt["value"] for opt in interval_options if isinstance(opt["value"], int)]:
+            interval_options.insert(0, {"title": f"{interval_current} 秒（当前）", "value": interval_current})
+
+        dir_candidates = _split_multi(current.get("last_dirs"))
+        for source_dir, dest_dir in list(self._dirconf.items()):
+            for item in (source_dir, dest_dir):
+                if item and item not in dir_candidates:
+                    dir_candidates.append(item)
+        dir_candidates = dir_candidates[:30]
+
+        # 把已配置的监控目录整理成表格行，便于一眼确认当前生效的配置
+        mode_titles = MONITOR_MODE_LABELS
+        rename_titles = RENAME_MODE_LABELS
+        config_rows: List[dict] = []
+        for line in str(current.get("monitor_confs") or "").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = [part.strip() for part in line.split("#")]
+            if len(parts) < 4:
+                config_rows.append(
+                    {
+                        "component": "tr",
+                        "content": [
+                            {"component": "td", "props": {"colspan": 4, "class": "text-error"}, "text": f"格式有误，已忽略：{line}"},
+                        ],
+                    }
+                )
+                continue
+            mode = self._normalize_monitor_mode(parts[0])
+            rename_mode = self._normalize_rename_mode(parts[3])
+            config_rows.append(
+                {
+                    "component": "tr",
+                    "content": [
+                        {"component": "td", "text": mode_titles.get(mode, mode)},
+                        {"component": "td", "text": parts[1]},
+                        {"component": "td", "text": parts[2]},
+                        {"component": "td", "text": rename_titles.get(rename_mode, rename_mode)},
+                    ],
+                }
+            )
+        if not config_rows:
+            config_rows.append(
+                {
+                    "component": "tr",
+                    "content": [
+                        {"component": "td", "props": {"colspan": 4, "class": "text-medium-emphasis"}, "text": "尚未配置监控目录，在上方填写监控目录与目的目录后保存即可添加。"},
+                    ],
+                }
+            )
+        default_model = {
+            **DEFAULT_CONFIG,
+            "enabled": bool(current.get("enabled")),
+            "onlyonce": bool(current.get("onlyonce")),
+            "notify": bool(current.get("notify")),
+            "interval": interval_current,
+            "transfer_type": str(current.get("transfer_type") or "link"),
+            "monitor_confs": str(current.get("monitor_confs") or ""),
+            "exclude_keywords": exclude_value,
+            "attachments": bool(current.get("attachments")),
+            "attachment_presets": self._attachment_preset_values(attachment_current)
+            if attachment_current
+            else ["poster", "fanart", "nfo", "subtitle"],
+            "attachment_extra": "",
+            "monitor_mode": "auto",
+            "source_dir": "",
+            "dest_dir": "",
+            "rename_mode": "smart",
+            "last_dirs": dir_candidates,
+        }
         return [
             {
                 "component": "VForm",
@@ -256,8 +637,14 @@ class ShortPlayLink(_PluginBase):
                                 "props": {"cols": 12, "md": 3},
                                 "content": [
                                     {
-                                        "component": "VTextField",
-                                        "props": {"model": "interval", "label": "入库消息延迟（秒）", "placeholder": "10"},
+                                        "component": "VSelect",
+                                        "props": {
+                                            "model": "interval",
+                                            "label": "入库消息延迟",
+                                            "items": interval_options,
+                                            "persistent-hint": True,
+                                            "hint": "同一次入库的多集会在该时间窗口内合并成一条通知。",
+                                        },
                                     }
                                 ],
                             },
@@ -301,6 +688,143 @@ class ShortPlayLink(_PluginBase):
                             },
                         ],
                     },
+                    {"component": "VDivider", "props": {"class": "my-4"}},
+                    {
+                        "component": "VRow",
+                        "content": [
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12},
+                                "content": [
+                                    {
+                                        "component": "VSelect",
+                                        "props": {
+                                            "model": "monitor_mode",
+                                            "label": "监控方式",
+                                            "items": MONITOR_MODE_OPTS,
+                                            "persistent-hint": True,
+                                            "hint": "添加监控目录时使用；已配置的目录以下方列表中每行的值为准。",
+                                        },
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        "component": "VRow",
+                        "content": [
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 5},
+                                "content": [
+                                    {
+                                        "component": "VCombobox",
+                                        "props": {
+                                            "model": "source_dir",
+                                            "label": "监控目录（选历史或直接输入）",
+                                            "items": dir_candidates,
+                                            "clearable": True,
+                                            "persistent-hint": True,
+                                            "hint": "填容器内可访问的路径，可从历史候选中选，也可直接输入新路径。",
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 4},
+                                "content": [
+                                    {
+                                        "component": "VCombobox",
+                                        "props": {
+                                            "model": "dest_dir",
+                                            "label": "目的目录（选历史或直接输入）",
+                                            "items": dir_candidates,
+                                            "clearable": True,
+                                            "persistent-hint": True,
+                                            "hint": "媒体库根目录；硬链接时需与监控目录同一挂载卷。",
+                                        },
+                                    }
+                                ],
+                            },
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12, "md": 3},
+                                "content": [
+                                    {
+                                        "component": "VSelect",
+                                        "props": {
+                                            "model": "rename_mode",
+                                            "label": "重命名方式",
+                                            "items": RENAME_MODE_OPTS,
+                                        },
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        "component": "VRow",
+                        "content": [
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12},
+                                "content": [
+                                    {
+                                        "component": "VTable",
+                                        "props": {"density": "comfortable", "hover": True},
+                                        "content": [
+                                            {
+                                                "component": "thead",
+                                                "content": [
+                                                    {
+                                                        "component": "tr",
+                                                        "content": [
+                                                            {"component": "th", "text": "监控方式"},
+                                                            {"component": "th", "text": "监控目录"},
+                                                            {"component": "th", "text": "目的目录"},
+                                                            {"component": "th", "text": "重命名方式"},
+                                                        ],
+                                                    }
+                                                ],
+                                            },
+                                            {"component": "tbody", "content": config_rows},
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "component": "VExpansionPanels",
+                        "props": {"variant": "accordion", "class": "mt-2"},
+                        "content": [
+                            {
+                                "component": "VExpansionPanel",
+                                "content": [
+                                    {
+                                        "component": "VExpansionPanelTitle",
+                                        "text": "高级：直接编辑监控目录原始配置",
+                                    },
+                                    {
+                                        "component": "VExpansionPanelText",
+                                        "content": [
+                                            {
+                                                "component": "VTextarea",
+                                                "props": {
+                                                    "model": "monitor_confs",
+                                                    "rows": 5,
+                                                    "persistent-hint": True,
+                                                    "hint": "每行一条：监控方式#监控目录#目的目录#是否重命名。上方填写的新目录会自动追加到这里；清空即关闭全部监控。",
+                                                },
+                                            }
+                                        ],
+                                    },
+                                ],
+                            }
+                        ],
+                    },
+                    {"component": "VDivider", "props": {"class": "my-4"}},
                     {
                         "component": "VRow",
                         "content": [
@@ -319,13 +843,17 @@ class ShortPlayLink(_PluginBase):
                                 "props": {"cols": 12, "md": 9},
                                 "content": [
                                     {
-                                        "component": "VTextField",
+                                        "component": "VSelect",
                                         "props": {
-                                            "model": "attachment_rules",
-                                            "label": "附属文件规则",
-                                            "placeholder": "poster.jpg,fanart*.jpg,nfo,srt,ass,ssa",
-                                            "hint": "完整文件名、通配符（如 fanart*.jpg）、扩展名（如 srt）三种写法都支持；只同步源目录已存在的文件，不生成新文件。",
+                                            "model": "attachment_presets",
+                                            "label": "附属文件类型（可多选）",
+                                            "items": ATTACHMENT_PRESETS,
+                                            "multiple": True,
+                                            "chips": True,
+                                            "closable-chips": True,
+                                            "clearable": True,
                                             "persistent-hint": True,
+                                            "hint": "只同步源目录已存在的文件，不生成新文件；未勾选任何类型时不会同步。",
                                         },
                                     }
                                 ],
@@ -340,16 +868,19 @@ class ShortPlayLink(_PluginBase):
                                 "props": {"cols": 12},
                                 "content": [
                                     {
-                                        "component": "VTextarea",
+                                        "component": "VCombobox",
                                         "props": {
-                                            "model": "monitor_confs",
-                                            "label": "监控目录",
-                                            "rows": 5,
-                                            "placeholder": "监控方式#监控目录#目的目录#是否重命名\nfast#/media/qb/duanju/cb#/media/link/duanju/cb#smart",
+                                            "model": "attachment_extra",
+                                            "label": "自定义附属文件规则（可选）",
+                                            "multiple": True,
+                                            "chips": True,
+                                            "clearable": True,
+                                            "persistent-hint": True,
+                                            "hint": "完整文件名 poster.jpg、通配符 fanart*.jpg、扩展名 srt 三种写法都支持；回车确认每个条目。",
                                         },
                                     }
                                 ],
-                            }
+                            },
                         ],
                     },
                     {
@@ -360,12 +891,16 @@ class ShortPlayLink(_PluginBase):
                                 "props": {"cols": 12},
                                 "content": [
                                     {
-                                        "component": "VTextarea",
+                                        "component": "VCombobox",
                                         "props": {
                                             "model": "exclude_keywords",
                                             "label": "排除关键词",
-                                            "rows": 2,
-                                            "placeholder": "每一行一个关键词",
+                                            "multiple": True,
+                                            "chips": True,
+                                            "closable-chips": True,
+                                            "clearable": True,
+                                            "persistent-hint": True,
+                                            "hint": "每个标签是一个正则，命中文件路径即跳过；回车确认每个关键词。",
                                         },
                                     }
                                 ],
@@ -384,7 +919,7 @@ class ShortPlayLink(_PluginBase):
                                         "props": {
                                             "type": "info",
                                             "variant": "tonal",
-                                            "text": "监控方式：fast 使用系统事件，compatibility 使用轮询（适合 SMB 等挂载目录）。",
+                                            "text": "监控方式“自动”会按挂载类型选择：本地磁盘用系统事件，SMB/NFS 等网络挂载自动改用轮询。",
                                         },
                                     }
                                 ],
@@ -403,7 +938,7 @@ class ShortPlayLink(_PluginBase):
                                         "props": {
                                             "type": "warning",
                                             "variant": "tonal",
-                                            "text": "是否重命名：smart/true 用目录名建子目录并规范化为 SxxExx.mp4，true 额外套用自定义识别词；false 保留源目录名。本插件不生成 NFO 与封面。勾选“立即运行一次”会在排队成功后退回关闭状态，无需手动取消。",
+                                            "text": "重命名方式：默认用目录名建子目录、套用自定义识别词并规范化为 SxxExx.mp4；只规范化不改剧名；不改名则按源目录结构原样入库。本插件不生成 NFO 与封面。",
                                         },
                                     }
                                 ],
@@ -412,7 +947,7 @@ class ShortPlayLink(_PluginBase):
                     },
                 ]
             }
-        ], dict(DEFAULT_CONFIG)
+        ], default_model
 
     def get_page(self) -> Optional[List[dict]]:
         """返回插件详情页，展示当前监控与入库结果。"""
@@ -509,12 +1044,14 @@ class ShortPlayLink(_PluginBase):
             return
 
         title = rel_path.parent.name or Path(source_dir).name
-        rename_switch = str(self._renameconf.get(source_dir, "smart")).strip().lower()
-        if rename_switch == "true":
+        rename_switch = self._normalize_rename_mode(self._renameconf.get(source_dir, "smart"))
+        if rename_switch == "smart":
             matched_title, _ = WordsMatcher().prepare(title)
             title = Path(str(matched_title or "")).name or title
-        elif rename_switch in ("smart", "false"):
-            title = title
+        elif rename_switch == "plain":
+            title = title.strip() or Path(source_dir).name
+        elif rename_switch == "keep":
+            title = str(rel_path.parent) if str(rel_path.parent) not in ("", ".") else title
         else:
             logger.error(f"不支持的重命名方式 {rename_switch}，已跳过 {event_path}")
             return
