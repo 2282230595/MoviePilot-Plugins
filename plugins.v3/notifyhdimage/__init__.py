@@ -36,7 +36,7 @@ class NotifyHDImage(_PluginBase):
     plugin_name = "通知高清封面"
     plugin_desc = "发送通知前把 TMDB 封面从 w500 升级为高清尺寸，提升推送渠道的封面清晰度。"
     plugin_icon = "notifyhdimage.png"
-    plugin_version = "1.0.0"
+    plugin_version = "1.1.0"
     plugin_label = "消息通知"
     plugin_author = "local"
     plugin_config_prefix = "notifyhdimage_"
@@ -93,10 +93,36 @@ class NotifyHDImage(_PluginBase):
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
         """返回插件配置表单与默认配置。"""
+        # 状态摘要并入配置页，替代原来的详情页
+        status_text = (
+            f"插件{'已启用' if self._enabled else '未启用'}，"
+            f"目标尺寸 {self._size}，回退尺寸 {self._fallback_size}，"
+            f"本次运行已升级 {self._upgraded} 张封面。"
+        )
         return [
             {
                 "component": "VForm",
                 "content": [
+                    {
+                        "component": "VRow",
+                        "content": [
+                            {
+                                "component": "VCol",
+                                "props": {"cols": 12},
+                                "content": [
+                                    {
+                                        "component": "VAlert",
+                                        "props": {
+                                            "type": "success" if self._enabled else "warning",
+                                            "variant": "tonal",
+                                            "class": "mb-2",
+                                            "text": status_text,
+                                        },
+                                    }
+                                ],
+                            }
+                        ],
+                    },
                     {
                         "component": "VRow",
                         "content": [
@@ -219,33 +245,11 @@ class NotifyHDImage(_PluginBase):
             }
         ], deepcopy(DEFAULT_CONFIG)
 
+    # 不提供详情页：函数体保持占位，框架判定 has_page=False，点击插件卡片直接进入配置页。
+    # 启用状态、尺寸与本次运行统计已展示在配置表单顶部。
     def get_page(self) -> Optional[List[dict]]:
-        """返回插件详情页，展示最近一次运行统计。"""
-        return [
-            {
-                "component": "VRow",
-                "content": [
-                    {
-                        "component": "VCol",
-                        "props": {"cols": 12},
-                        "content": [
-                            {
-                                "component": "VAlert",
-                                "props": {
-                                    "type": "success" if self._enabled else "warning",
-                                    "variant": "tonal",
-                                    "text": (
-                                        f"插件{'已启用' if self._enabled else '未启用'}，"
-                                        f"目标尺寸 {self._size}，回退尺寸 {self._fallback_size}，"
-                                        f"本次运行已升级 {self._upgraded} 张封面。"
-                                    ),
-                                },
-                            }
-                        ],
-                    }
-                ],
-            }
-        ]
+        """不提供详情页，使框架判定 has_page=False，点击插件卡片直接进入配置页。"""
+        pass
 
     def stop_service(self) -> None:
         """停止插件后台服务，本插件不持有常驻资源。"""
