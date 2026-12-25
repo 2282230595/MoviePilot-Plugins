@@ -43,7 +43,7 @@ class NotifyHDImage(_PluginBase):
     plugin_name = "通知高清封面"
     plugin_desc = "发送通知前把 TMDB 封面从 w500 升级为高清尺寸，提升推送渠道的封面清晰度。"
     plugin_icon = "notifyhdimage.png"
-    plugin_version = "1.2.0"
+    plugin_version = "1.2.1"
     plugin_label = "消息通知"
     plugin_author = "local"
     plugin_config_prefix = "notifyhdimage_"
@@ -168,10 +168,10 @@ class NotifyHDImage(_PluginBase):
                                             "model": "size",
                                             "label": "目标封面尺寸",
                                             "items": [
-                                                {"title": "w1280（默认，高清）", "value": "w1280"},
-                                                {"title": "w1920（超高清）", "value": "w1920"},
-                                                {"title": "original（原图，最大）", "value": "original"},
-                                                {"title": "w780（中等）", "value": "w780"},
+                                                {"title": "高清（1280，默认）", "value": "w1280"},
+                                                {"title": "超高清（1920）", "value": "w1920"},
+                                                {"title": "原图", "value": "original"},
+                                                {"title": "中等（780）", "value": "w780"},
                                             ],
                                         },
                                     }
@@ -187,9 +187,9 @@ class NotifyHDImage(_PluginBase):
                                             "model": "fallback_size",
                                             "label": "未知尺寸的回退尺寸",
                                             "items": [
-                                                {"title": "original（原图）", "value": "original"},
-                                                {"title": "w1920（超高清）", "value": "w1920"},
-                                                {"title": "w1280（高清）", "value": "w1280"},
+                                                {"title": "原图", "value": "original"},
+                                                {"title": "超高清（1920）", "value": "w1920"},
+                                                {"title": "高清（1280）", "value": "w1280"},
                                             ],
                                         },
                                     }
