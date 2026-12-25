@@ -15,11 +15,18 @@ _TMDB_SIZE_PATTERN = re.compile(r"/t/p/(?P<size>w\d+|h\d+|original)/")
 
 # 支持的高清尺寸别名到 TMDB 尺寸的映射，留空或未知时回退到 fallback_size
 _SIZE_ALIASES: Dict[str, str] = {
+    "w1920": "w1920",
     "w1280": "w1280",
     "original": "original",
     "w780": "w780",
     "w342": "w342",
 }
+
+# TMDB 图片服务器实测可用的尺寸（其它尺寸返回 400）：w92 w154 w185 w300 w342 w400 w500 w780 w1280 w1920 h632 original
+TMDB_VALID_SIZES = frozenset({
+    "w92", "w154", "w185", "w300", "w342", "w400", "w500", "w780", "w1280", "w1920",
+    "h632", "original",
+})
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": False,
@@ -36,7 +43,7 @@ class NotifyHDImage(_PluginBase):
     plugin_name = "通知高清封面"
     plugin_desc = "发送通知前把 TMDB 封面从 w500 升级为高清尺寸，提升推送渠道的封面清晰度。"
     plugin_icon = "notifyhdimage.png"
-    plugin_version = "1.1.0"
+    plugin_version = "1.2.0"
     plugin_label = "消息通知"
     plugin_author = "local"
     plugin_config_prefix = "notifyhdimage_"
@@ -162,6 +169,7 @@ class NotifyHDImage(_PluginBase):
                                             "label": "目标封面尺寸",
                                             "items": [
                                                 {"title": "w1280（默认，高清）", "value": "w1280"},
+                                                {"title": "w1920（超高清）", "value": "w1920"},
                                                 {"title": "original（原图，最大）", "value": "original"},
                                                 {"title": "w780（中等）", "value": "w780"},
                                             ],
@@ -180,6 +188,7 @@ class NotifyHDImage(_PluginBase):
                                             "label": "未知尺寸的回退尺寸",
                                             "items": [
                                                 {"title": "original（原图）", "value": "original"},
+                                                {"title": "w1920（超高清）", "value": "w1920"},
                                                 {"title": "w1280（高清）", "value": "w1280"},
                                             ],
                                         },
@@ -343,7 +352,9 @@ class NotifyHDImage(_PluginBase):
 
     @staticmethod
     def _normalize_size(value: Any) -> Optional[str]:
-        """把配置值规范为受支持的尺寸别名。
+        """把配置值规范为 TMDB 实际支持的尺寸。
+
+        只接受 TMDB 图片服务器实测可用的尺寸，避免写入错误尺寸后批量返回 400。
 
         :param value: 表单中的尺寸配置
         :return: 受支持的尺寸；无效时返回 None
@@ -353,10 +364,10 @@ class NotifyHDImage(_PluginBase):
             return None
         if text in _SIZE_ALIASES:
             return _SIZE_ALIASES[text]
-        if text.startswith(("w", "h")) and text[1:].isdigit():
+        if text in TMDB_VALID_SIZES:
             return text
-        if text == "original":
-            return "original"
+        if text.startswith(("w", "h")) and text[1:].isdigit():
+            logger.warning(f"{NotifyHDImage.plugin_name}: 不支持的封面尺寸 {text}，已忽略")
         return None
 
     @staticmethod
