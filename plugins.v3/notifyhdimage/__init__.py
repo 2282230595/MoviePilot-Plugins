@@ -43,7 +43,7 @@ class NotifyHDImage(_PluginBase):
     plugin_name = "通知高清封面"
     plugin_desc = "发送通知前把 TMDB 封面从 w500 升级为高清尺寸，提升推送渠道的封面清晰度。"
     plugin_icon = "notifyhdimage.png"
-    plugin_version = "1.2.1"
+    plugin_version = "1.2.2"
     plugin_label = "消息通知"
     plugin_author = "local"
     plugin_config_prefix = "notifyhdimage_"
@@ -171,7 +171,6 @@ class NotifyHDImage(_PluginBase):
                                                 {"title": "高清（1280，默认）", "value": "w1280"},
                                                 {"title": "超高清（1920）", "value": "w1920"},
                                                 {"title": "原图", "value": "original"},
-                                                {"title": "中等（780）", "value": "w780"},
                                             ],
                                         },
                                     }
